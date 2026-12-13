@@ -1,0 +1,273 @@
+-- language: Lua, file: FrostlyHub_V4.lua, target: Blox Fruits via Delta Executor
+-- *Fly voltou para BodyVelocity (estável no mobile). Auto Farm força ataque e acha qualquer inimigo.*
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local LP = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+local CONFIG = {
+    AutoQuest = false,
+    AutoKill = false,
+    AttackDelay = 0.15,
+    MobSearchRadius = 500,
+    QuestGiverName = "Bandit Quest Giver",
+    MobName = "", -- Deixando vazio para atacar QUALQUER mob na pasta Enemies
+    SelectedTool = "Sword",
+    
+    FlySpeed = 80,
+    Flying = false
+}
+
+local hrp = LP.Character and LP.Character:WaitForChild("HumanoidRootPart")
+local humanoid = LP.Character and LP.Character:WaitForChild("Humanoid")
+local flyBV, flyBG
+
+-- =====================================================================
+-- FLY (BodyVelocity - Mais estável)
+-- =====================================================================
+local function stopFly()
+    CONFIG.Flying = false
+    if humanoid then humanoid.PlatformStand = false end
+    if flyBV then flyBV:Destroy(); flyBV = nil end
+    if flyBG then flyBG:Destroy(); flyBG = nil end
+end
+
+local function startFly()
+    if not hrp or not humanoid then return end
+    stopFly()
+    humanoid.PlatformStand = true
+
+    flyBV = Instance.new("BodyVelocity")
+    flyBV.Name = "FlyVelocity"
+    flyBV.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+    flyBV.Velocity = Vector3.zero
+    flyBV.Parent = hrp
+
+    flyBG = Instance.new("BodyGyro")
+    flyBG.Name = "FlyGyro"
+    flyBG.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+    flyBG.P = 3000
+    flyBG.D = 500
+    flyBG.CFrame = hrp.CFrame
+    flyBG.Parent = hrp
+end
+
+RunService.RenderStepped:Connect(function()
+    if not CONFIG.Flying or not flyBV or not flyBG or not hrp then return end
+
+    local camCFrame = Camera.CFrame
+    local lookDir = camCFrame.LookVector
+    local rightDir = camCFrame.RightVector
+    local moveDir = Vector3.zero
+
+    -- Movimento WASD
+    if UIS:IsKeyDown(Enum.KeyCode.W) then moveDir += lookDir end
+    if UIS:IsKeyDown(Enum.KeyCode.S) then moveDir -= lookDir end
+    if UIS:IsKeyDown(Enum.KeyCode.D) then moveDir += rightDir end
+    if UIS:IsKeyDown(Enum.KeyCode.A) then moveDir -= rightDir end
+
+    -- Se olhar pra cima, sobe
+    if lookDir.Y > 0.1 then
+        moveDir += Vector3.new(0, lookDir.Y, 0)
+    end
+
+    if moveDir.Magnitude > 0.01 then
+        flyBV.Velocity = moveDir.Unit * CONFIG.FlySpeed
+    else
+        flyBV.Velocity = Vector3.zero
+    end
+    
+    flyBG.CFrame = CFrame.new(hrp.Position, hrp.Position + lookDir)
+end)
+
+UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.F then
+        CONFIG.Flying = not CONFIG.Flying
+        if CONFIG.Flying then startFly() else stopFly() end
+    end
+end)
+
+-- =====================================================================
+-- EQUIPAR ARMA
+-- =====================================================================
+local function equipTool()
+    if not humanoid or not LP.Character then return end
+    local bp = LP:FindFirstChild("Backpack")
+    if not bp then return end
+
+    for _, t in ipairs(bp:GetChildren()) do
+        if t:IsA("Tool") then
+            if CONFIG.SelectedTool == "Sword" and (t.ToolTip == "Sword" or string.find(t.Name, "Katana") or string.find(t.Name, "Sword")) then
+                humanoid:EquipTool(t); return
+            elseif CONFIG.SelectedTool == "Melee" and (t.ToolTip == "Melee" or t.Name == "Combat") then
+                humanoid:EquipTool(t); return
+            end
+        end
+    end
+    -- Fallback: qualquer arma
+    local anyTool = bp:FindFirstChildWhichIsA("Tool")
+    if anyTool then humanoid:EquipTool(anyTool) end
+end
+
+-- =====================================================================
+-- AUTO FARM & QUEST
+-- =====================================================================
+local function acceptQuest()
+    if not hrp then return end
+    local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+    if remotes and remotes:FindFirstChild("CommF_") then
+        -- Tenta forçar a quest do Bandit (Ilha 1)
+        pcall(function() remotes.CommF_:InvokeServer("StartQuest", "BanditQuest1", 1) end)
+    end
+end
+
+local function findNearestMob()
+    if not hrp then return nil end
+    local nearest, minDist = nil, CONFIG.MobSearchRadius
+    
+    local enemies = workspace:FindFirstChild("Enemies")
+    if enemies then
+        for _, obj in ipairs(enemies:GetChildren()) do
+            if obj:IsA("Model") then
+                local hum = obj:FindFirstChildOfClass("Humanoid")
+                local root = obj:FindFirstChild("HumanoidRootPart")
+                if hum and root and hum.Health > 0 then
+                    -- Se MobName estiver vazio, ataca qualquer um. Senão, procura pelo nome.
+                    if CONFIG.MobName == "" or string.find(string.lower(obj.Name), string.lower(CONFIG.MobName)) then
+                        local d = (hrp.Position - root.Position).Magnitude
+                        if d < minDist then
+                            nearest, minDist = obj, d
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nearest
+end
+
+local function attackMob(mob)
+    if not hrp or not humanoid or not mob then return end
+    local mobHum = mob:FindFirstChildOfClass("Humanoid")
+    local mobRoot = mob:FindFirstChild("HumanoidRootPart") or mob:FindFirstChild("Head")
+    if not mobHum or not mobRoot or mobHum.Health <= 0 then return end
+
+    -- Teleporta colado no inimigo
+    hrp.CFrame = mobRoot.CFrame * CFrame.new(0, 0, 2)
+    
+    -- Equipa e ataca
+    equipTool()
+    task.wait(0.05)
+
+    local tool = humanoid:FindFirstChildOfClass("Tool")
+    if tool then
+        -- Ativa a ferramenta (essencial no mobile)
+        pcall(function() tool:Activate() end)
+        
+        local handle = tool:FindFirstChild("Handle")
+        if handle then
+            pcall(function()
+                firetouchinterest(handle, mobRoot, 0)
+                task.wait(0.05)
+                firetouchinterest(handle, mobRoot, 1)
+            end)
+        end
+    end
+end
+
+task.spawn(function()
+    while task.wait(CONFIG.AttackDelay) do
+        pcall(function()
+            if CONFIG.AutoQuest then
+                acceptQuest()
+                task.wait(1)
+            end
+            if CONFIG.AutoKill then
+                local mob = findNearestMob()
+                if mob then attackMob(mob) end
+            end
+        end)
+    end
+end)
+
+-- =====================================================================
+-- INTERFACE
+-- =====================================================================
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+local Window = Rayfield:CreateWindow({
+    Name = "FrostlyHub V4",
+    LoadingTitle = "FrostlyHub",
+    LoadingSubtitle = "by operator",
+    Theme = "Amethyst",
+    ConfigurationSaving = { Enabled = true, FolderName = "FrostlyHub", FileName = "Config" },
+    KeySystem = false
+})
+
+local TabGeneral = Window:CreateTab("General", 4483362458)
+local TabPlayer = Window:CreateTab("Player", 4483362458)
+local TabSetting = Window:CreateTab("Setting", 4483362458)
+
+-- ABA GENERAL
+TabGeneral:CreateSection("Farming")
+
+TabGeneral:CreateInput({
+    Name = "Mob Name (Vazio = Todos)",
+    PlaceholderText = "Deixe vazio para qualquer mob",
+    CurrentValue = "",
+    RemoveTextAfterFocusLost = false,
+    Callback = function(Text) CONFIG.MobName = Text end,
+})
+
+TabGeneral:CreateDropdown({
+    Name = "Select Equip Tool",
+    Options = {"Melee", "Sword", "Blox Fruit"},
+    CurrentOption = {"Sword"},
+    MultipleOptions = false,
+    Callback = function(Option) CONFIG.SelectedTool = Option[1]; equipTool() end,
+})
+
+TabGeneral:CreateToggle({
+    Name = "Auto Quest",
+    CurrentValue = false,
+    Callback = function(Value) CONFIG.AutoQuest = Value end,
+})
+
+TabGeneral:CreateToggle({
+    Name = "Auto Farm Nearest",
+    CurrentValue = false,
+    Callback = function(Value) CONFIG.AutoKill = Value end,
+})
+
+-- ABA PLAYER
+TabPlayer:CreateSection("Movement")
+TabPlayer:CreateToggle({ Name = "Enable Fly (Press F)", CurrentValue = false, Callback = function(Value) CONFIG.Flying = Value; if Value then startFly() else stopFly() end end })
+TabPlayer:CreateSlider({ Name = "Fly Speed", Range = {10, 300}, Increment = 10, Suffix = "studs/s", CurrentValue = 80, Callback = function(Value) CONFIG.FlySpeed = Value end })
+
+-- ABA SETTING
+TabSetting:CreateSection("General Settings")
+TabSetting:CreateToggle({
+    Name = "Anti AFK", CurrentValue = true, Callback = function(Value)
+        if Value then
+            local vu = game:GetService("VirtualUser")
+            LP.Idled:Connect(function() vu:CaptureController(); vu:ClickButton2(Vector2.new()) end)
+        end
+    end
+})
+
+LP.CharacterAdded:Connect(function(char)
+    hrp = char:WaitForChild("HumanoidRootPart")
+    humanoid = char:WaitForChild("Humanoid")
+    if CONFIG.Flying then task.wait(1); startFly() end
+end)
+
+Rayfield:Notify({
+    Title = "FrostlyHub V4",
+    Content = "Fly consertado! Deixe o Mob Name vazio para farmar tudo.",
+    Duration = 5,
+    Image = 4483362458,
+})
